@@ -8,10 +8,44 @@ Three ways to generate code, one model, 20 MBPP tasks, 3 runs each:
 |---|---|---|
 | **A** | single agent | task in, code out — the baseline |
 | **B** | plan, then code | one agent told to plan first — **the control** |
-| **C** | planner + coder | two agents, split roles — the team |
+| **C** | planner + coder | two agents; the coder sees **only the plan** |
+| **Ct** | C, coder also sees the task | the leaky handoff — **the contrast** |
 
 B is the point. If C beats A but not B, the gain came from planning, not from
 having two agents.
+
+C vs Ct is the second point. In C the coder works from the plan alone, so a
+planner that paraphrases badly or invents a function name has no corrective.
+Any gap between C and Ct is information lost in the handoff.
+
+Each condition runs **one-shot and with one repair attempt** (`--retries 1`),
+recorded as a separate condition (`C` vs `C-r1`). The repairing agent sees
+its own code and the test failures; in C it still does *not* see the task —
+though the failure text quotes the asserts, so the retry does leak the
+function name. Stated in `setups.repair()` and worth a line in the report.
+
+## The sweep
+
+```bash
+./run_all.sh                          # 4 models x 4 setups x 2 retry settings
+MODELS="qwen25coder qwen3" ./run_all.sh
+RUNS=1 ./run_all.sh                   # quick pass first
+```
+
+Models from the kickoff deck, each writing its own results file:
+
+| short name | repo | notes |
+|---|---|---|
+| `qwen25coder` | Qwen/Qwen2.5-Coder-1.5B-Instruct | |
+| `qwen3` | Qwen/Qwen3-0.6B | reasoning model; thinking is disabled at the template, and `<think>` blocks are stripped before code extraction |
+| `llama32` | meta-llama/Llama-3.2-1B-Instruct | **gated** |
+| `gemma3` | google/gemma-3-1b-it | **gated**; forced to fp32, it emits empty text in fp16 |
+
+Gated models need `huggingface-cli login` and the licence accepted on the
+model page, or the download 401s.
+
+Results never mix: one file per (variant, model), and `report.py` refuses a
+file containing more than one MBPP variant.
 
 ## Quick start
 
@@ -144,6 +178,20 @@ the honest way to state what the extra compute bought.
 3. Setup C — should the coder see the original task, or only the planner's
    plan? (`config.CODER_SEES_TASK`, currently `True`)
 4. Any retry/repair loop, or strictly one shot per setup? (currently one shot)
+
+## Elwetritsch
+
+`slurm/SETUP.md` has the full walkthrough: build the environment on a login
+node (uv or conda only), pre-download the model, then
+
+```bash
+sbatch slurm/run_experiment.sbatch                     # full
+VARIANT=sanitized sbatch slurm/run_experiment.sbatch   # sanitized
+sbatch --partition=gpuidle slurm/run_experiment.sbatch # shortest queue
+```
+
+The job is resumable and `--requeue` is set, so preemption on an `idle`
+partition costs you nothing -- resubmit and it continues.
 
 ## Elwetritsch notes
 

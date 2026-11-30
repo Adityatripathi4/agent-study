@@ -32,6 +32,10 @@ def extract_code(raw: str) -> str:
     """
     if not raw:
         return ""
+    # Reasoning models (Qwen3) wrap their scratchpad in <think>...</think>.
+    # Anything before the final close tag is deliberation, not the answer.
+    if "</think>" in raw:
+        raw = raw.rsplit("</think>", 1)[1]
     blocks = [m.group(1).strip() for m in _FENCE.finditer(raw)]
     blocks = [b for b in blocks if b]
 

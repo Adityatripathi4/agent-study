@@ -50,15 +50,18 @@ def summarise(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--variant", default=None,
-                    help="reads results/raw_<variant>.jsonl")
+    ap.add_argument("--variant", default=None)
+    ap.add_argument("--model", default=None,
+                    help="short name (qwen25coder, qwen3, llama32, gemma3) "
+                         "or HF repo id")
     ap.add_argument("--path", default=None)
     ap.add_argument("--out", default=None, help="also write a CSV here")
     args = ap.parse_args()
 
     import config
     if args.path is None:
-        args.path = config.results_path(args.variant)
+        repo = config.MODELS.get(args.model, args.model)
+        args.path = config.results_path(args.variant, repo)
         if not os.path.exists(args.path) and os.path.exists("results/raw.jsonl"):
             args.path = "results/raw.jsonl"      # pre-variant results file
     if not os.path.exists(args.path):

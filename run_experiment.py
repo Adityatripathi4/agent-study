@@ -10,7 +10,7 @@ instead of starting over.
 """
 import argparse, json, os, time
 import backends, config, mbpp_data, sandbox
-from setups import SETUPS
+from setups import SETUPS, repair
 
 
 def load_done(path):
@@ -41,8 +41,11 @@ def main():
     ap.add_argument("--variant", default=config.MBPP_VARIANT,
                     choices=sorted(config.MBPP_SOURCES),
                     help="which MBPP version; each gets its own results file")
+    ap.add_argument("--retries", type=int, default=config.RETRIES,
+                    help="repair attempts after a failed test run (0 or 1). "
+                         "Recorded as a separate condition, e.g. C-r1")
     ap.add_argument("--out", default=None,
-                    help="default: results/raw_<variant>.jsonl")
+                    help="default: results/raw_<variant>_<model>.jsonl")
     ap.add_argument("--model", default=None, help="HF repo id override")
     ap.add_argument("--device", default=None,
                     choices=["cuda", "mps", "cpu"],
@@ -55,9 +58,16 @@ def main():
     ap.add_argument("--fresh", action="store_true", help="ignore existing results")
     args = ap.parse_args()
 
-    args.out = args.out or config.results_path(args.variant)
+    repo = args.model or ("mock" if args.mock else config.MODEL_REPO)
+    args.out = args.out or config.results_path(args.variant, repo)
+    # the condition label keeps setup and retry budget together, so every
+    # downstream grouping (report, analyse) works unchanged
+    label = {s: f"{s}-r{args.retries}" if args.retries else s
+             for s in args.setups}
     tasks = mbpp_data.load_tasks(limit=args.limit, variant=args.variant)
-    print(f"[run] MBPP variant: {args.variant}  "
+    print(f"[run] MBPP variant: {args.variant}  model: {repo}  "
+          f"retries: {args.retries}")
+    print(f"[run] conditions: {[label[s] for s in args.setups]}  "
           f"tasks: {[t['task_id'] for t in tasks]}")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     if args.fresh and os.path.exists(args.out):
@@ -67,7 +77,7 @@ def main():
 
     todo = [(s, t, r) for s in args.setups for t in tasks
             for r in range(args.runs)
-            if (s, int(t["task_id"]), r) not in done]
+            if (label[s], int(t["task_id"]), r) not in done]
     print(f"[run] {len(args.setups)} setup(s) x {len(tasks)} tasks x "
           f"{args.runs} run(s) = {len(args.setups) * len(tasks) * args.runs} "
           f"samples; {len(todo)} to do, {len(done)} already in {args.out}")
@@ -85,13 +95,35 @@ def main():
 
             t0 = time.perf_counter()
             gen = SETUPS[setup](llm, task)
-            gen_s = time.perf_counter() - t0
-
             verdict = sandbox.run_tests(gen["code"], task)
 
+            # --- repair attempts -------------------------------------
+            attempts = 1
+            first_pass = verdict["passed"]
+            for _ in range(args.retries):
+                if verdict["passed"]:
+                    break
+                code, call = repair(llm, gen["repair_prefix"],
+                                    gen["code"], verdict)
+                attempts += 1
+                gen["code"] = code
+                gen["n_calls"] += 1
+                gen["prompt_tokens"] += call["prompt_tokens"]
+                gen["completion_tokens"] += call["completion_tokens"]
+                gen["model_seconds"] += call["seconds"]
+                gen["max_completion_tokens"] = max(
+                    gen["max_completion_tokens"], call["completion_tokens"])
+                gen["raw_outputs"].append(call["text"])
+                verdict = sandbox.run_tests(code, task)
+            gen_s = time.perf_counter() - t0
+
             rec = {
-                "setup": setup, "task_id": tid, "run": run,
+                "setup": label[setup], "base_setup": setup,
+                "task_id": tid, "run": run,
                 "variant": args.variant,
+                "retries": args.retries,
+                "attempts": attempts,
+                "passed_first_attempt": first_pass,
                 "passed": verdict["passed"], "status": verdict["status"],
                 "n_passed": verdict["n_passed"], "n_total": verdict["n_total"],
                 "prompt_tokens": gen["prompt_tokens"],
@@ -105,7 +137,8 @@ def main():
                 "max_new_tokens": config.MAX_NEW_TOKENS,
                 "wall_seconds": round(gen_s, 3),
                 "model_seconds": round(gen["model_seconds"], 3),
-                "model": llm.repo, "device": llm.device, "dtype": llm.dtype,
+                "model": llm.repo, "model_slug": config.model_slug(llm.repo),
+                "device": llm.device, "dtype": llm.dtype,
                 "temperature": config.TEMPERATURE, "seed": config.SEED_BASE + run,
                 "code": gen["code"],
                 "raw_outputs": gen["raw_outputs"],
@@ -123,7 +156,9 @@ def main():
                     else f"fail: {why} ({rec['n_passed']}/{rec['n_total']})")
             if rec["truncated"]:
                 mark += " [TRUNC]"
-            print(f"[{i:>4}/{len(todo)}] {setup} task {tid} run {run}  "
+            if rec["attempts"] > 1:
+                mark += f" [{rec['attempts']}x]"
+            print(f"[{i:>4}/{len(todo)}] {label[setup]:<5} task {tid} run {run}  "
                   f"{mark:<22} {rec['total_tokens']:>6} tok  "
                   f"{rec['wall_seconds']:>7.2f}s")
 

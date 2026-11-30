@@ -2,8 +2,25 @@
 
 # ---------------------------------------------------------------- model
 # One model for all three setups (A, B, C). Changing this invalidates results.
-MODEL_ID = "Qwen2.5-Coder-1.5B-Instruct"
 MODEL_REPO = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+
+# The four candidates from the kickoff deck. Short name -> HF repo.
+# Llama and Gemma are GATED: accept the licence on their model page and run
+# `huggingface-cli login` first, or the download 401s.
+MODELS = {
+    "qwen25coder": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+    "qwen3":       "Qwen/Qwen3-0.6B",
+    "llama32":     "meta-llama/Llama-3.2-1B-Instruct",     # gated
+    "gemma3":      "google/gemma-3-1b-it",                 # gated, needs fp32
+}
+
+
+def model_slug(repo: str) -> str:
+    """Short, filename-safe name for a repo id."""
+    for slug, r in MODELS.items():
+        if r.lower() == (repo or "").lower():
+            return slug
+    return (repo or "unknown").split("/")[-1].replace(".", "").lower()
 
 # Gemma 3 emits empty text in fp16 -> force fp32 for it (1B still fits a V100).
 FORCE_FP32_SUBSTRINGS = ("gemma",)
@@ -22,7 +39,7 @@ SEED_BASE = 1000
 # "sanitized" -- 427 problems hand-verified by the MBPP authors, many prompts
 #                reworded. Different task_ids, so the two task sets are NOT
 #                comparable; never mix results from both in one file.
-MBPP_VARIANT = "full"
+MBPP_VARIANT = "sanitized"
 
 # task_ids 11-510 are the official *test* split in both variants.
 # Each list is the first 20 test-split tasks available in that variant.
@@ -54,12 +71,14 @@ def task_ids(variant: str = None):
 # ----------------------------------------------------------- execution
 TEST_TIMEOUT_S = 10        # per task, for the whole generated-code + asserts run
 
-# --------------------------------------------------------------- setup C
-# Open question for the supervisor: should the coder see the original task
-# text, or only the planner's plan? Flip this to False to test the other way.
-CODER_SEES_TASK = True
+# --------------------------------------------------------------- retries
+# Supervisor asked for both: every setup is run one-shot and with one repair
+# attempt. See setups.repair() for what the repairing agent is shown.
+RETRIES = 0
 
 # --------------------------------------------------------------- output
-# One file per variant: results from full and sanitized must never be mixed.
-def results_path(variant: str = None) -> str:
-    return f"results/raw_{variant or MBPP_VARIANT}.jsonl"
+# One file per (variant, model). Variants have different task sets and models
+# have different abilities -- neither may be pooled in a single file.
+def results_path(variant: str = None, repo: str = None) -> str:
+    variant = variant or MBPP_VARIANT
+    return f"results/raw_{variant}_{model_slug(repo or MODEL_REPO)}.jsonl"

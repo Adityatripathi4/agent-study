@@ -64,9 +64,17 @@ class HFBackend:
 
     def generate(self, messages, max_new_tokens: int = None) -> dict:
         max_new_tokens = max_new_tokens or config.MAX_NEW_TOKENS
-        prompt = self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True,
-        )
+        try:
+            # Qwen3 thinks by default, which burns the whole token budget on
+            # a scratchpad. Templates that don't know the flag raise TypeError.
+            prompt = self.tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        except TypeError:
+            prompt = self.tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True,
+            )
         enc = self.tokenizer(prompt, return_tensors="pt").to(self.device)
         n_prompt = int(enc["input_ids"].shape[-1])
 

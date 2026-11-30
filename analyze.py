@@ -78,13 +78,16 @@ def mcnemar_exact(rates_x, rates_y, tasks, threshold=0.5):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--variant", default=None)
+    ap.add_argument("--model", default=None,
+                    help="short name or HF repo id")
     ap.add_argument("--path", default=None)
     ap.add_argument("--plot", default=None, metavar="PNG",
                     help="also write the cost-vs-benefit chart here")
     args = ap.parse_args()
 
     import config
-    path = args.path or config.results_path(args.variant)
+    repo = config.MODELS.get(args.model, args.model)
+    path = args.path or config.results_path(args.variant, repo)
     if not os.path.exists(path) and os.path.exists("results/raw.jsonl"):
         path = "results/raw.jsonl"
     if not os.path.exists(path):
