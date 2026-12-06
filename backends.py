@@ -62,19 +62,40 @@ class HFBackend:
     def set_task(self, task) -> None:       # no-op; MockBackend needs it
         pass
 
+    @staticmethod
+    def _fold_system(messages):
+        """Gemma's template has no system role. Prepend it to the first user
+        turn instead, so every setup's prompt survives unchanged in content."""
+        sys_parts = [m["content"] for m in messages if m["role"] == "system"]
+        rest = [m for m in messages if m["role"] != "system"]
+        if not sys_parts or not rest:
+            return rest or messages
+        head = dict(rest[0])
+        head["content"] = "\n\n".join(sys_parts) + "\n\n" + head["content"]
+        return [head] + rest[1:]
+
+    def _apply_template(self, messages):
+        """Templates differ in what they accept. Try, then degrade."""
+        for msgs, kw in (
+            # Qwen3 thinks by default, burning the whole budget on a
+            # scratchpad; templates that don't know the flag raise TypeError.
+            (messages, {"enable_thinking": False}),
+            (messages, {}),
+            (self._fold_system(messages), {"enable_thinking": False}),
+            (self._fold_system(messages), {}),
+        ):
+            try:
+                return self.tokenizer.apply_chat_template(
+                    msgs, tokenize=False, add_generation_prompt=True, **kw)
+            except Exception:                        # noqa: BLE001
+                continue
+        raise RuntimeError(
+            f"no chat template worked for {self.repo}; roles="
+            f"{[m['role'] for m in messages]}")
+
     def generate(self, messages, max_new_tokens: int = None) -> dict:
         max_new_tokens = max_new_tokens or config.MAX_NEW_TOKENS
-        try:
-            # Qwen3 thinks by default, which burns the whole token budget on
-            # a scratchpad. Templates that don't know the flag raise TypeError.
-            prompt = self.tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True,
-                enable_thinking=False,
-            )
-        except TypeError:
-            prompt = self.tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True,
-            )
+        prompt = self._apply_template(messages)
         enc = self.tokenizer(prompt, return_tensors="pt").to(self.device)
         n_prompt = int(enc["input_ids"].shape[-1])
 
@@ -120,6 +141,37 @@ class MockBackend:
 
     def set_task(self, task) -> None:
         self.task = task
+
+    @staticmethod
+    def _fold_system(messages):
+        """Gemma's template has no system role. Prepend it to the first user
+        turn instead, so every setup's prompt survives unchanged in content."""
+        sys_parts = [m["content"] for m in messages if m["role"] == "system"]
+        rest = [m for m in messages if m["role"] != "system"]
+        if not sys_parts or not rest:
+            return rest or messages
+        head = dict(rest[0])
+        head["content"] = "\n\n".join(sys_parts) + "\n\n" + head["content"]
+        return [head] + rest[1:]
+
+    def _apply_template(self, messages):
+        """Templates differ in what they accept. Try, then degrade."""
+        for msgs, kw in (
+            # Qwen3 thinks by default, burning the whole budget on a
+            # scratchpad; templates that don't know the flag raise TypeError.
+            (messages, {"enable_thinking": False}),
+            (messages, {}),
+            (self._fold_system(messages), {"enable_thinking": False}),
+            (self._fold_system(messages), {}),
+        ):
+            try:
+                return self.tokenizer.apply_chat_template(
+                    msgs, tokenize=False, add_generation_prompt=True, **kw)
+            except Exception:                        # noqa: BLE001
+                continue
+        raise RuntimeError(
+            f"no chat template worked for {self.repo}; roles="
+            f"{[m['role'] for m in messages]}")
 
     def generate(self, messages, max_new_tokens: int = None) -> dict:
         self.n += 1

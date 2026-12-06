@@ -133,6 +133,19 @@ prompt or, on Gemma, the fp16 bug), `setup_error`, `harness_error`.
 ## Analysis
 
 ```bash
+python compare_models.py --plot results/cross_model.png --csv results/cross_model.csv
+```
+
+`compare_models.py` is the cross-model view and the one the report is built
+on: pass rate, tokens and cost for every condition and every model in one
+table, each architecture's change against the single-agent baseline, and a
+two-panel figure -- all conditions grouped by model, and baseline ability
+against what the two-agent split costs.
+
+The per-model tools below describe one model each.
+
+
+```bash
 pip install matplotlib                    # only needed for the plot
 python analyze.py --plot results/cost_benefit.png
 python analyze.py --variant sanitized
