@@ -1,0 +1,8 @@
+# Experiments (not needed for --mock runs or for the analysis scripts)
+torch>=2.2
+transformers>=4.51
+accelerate>=0.30
+
+# Analysis and figures
+matplotlib>=3.8
+numpy>=1.26

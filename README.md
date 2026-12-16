@@ -2,7 +2,8 @@
 
 Student project, ML Group RPTU (supervisor: Denys Senkin). Hand-in 16.12.2026.
 
-Three ways to generate code, one model, 20 MBPP tasks, 3 runs each:
+Four architectures, four small open-weight models, 20 sanitized MBPP tasks,
+3 runs each, each with and without one repair attempt: 1,920 samples in total.
 
 | | setup | what it is |
 |---|---|---|
@@ -60,11 +61,12 @@ python report.py
 `--mock` swaps the model for canned answers. The rest of the pipeline is
 identical, so you can check the plumbing before waiting on a GPU.
 
-Week 3, the full experiment:
+The full experiment is `./run_all.sh` (see "The sweep" above). One model by hand:
 
 ```bash
-python run_experiment.py --setups A B C --runs 3       # 3 x 20 x 3 = 180 samples
-python report.py --out results/summary.csv
+python run_experiment.py --setups A B C Ct --runs 3 --variant sanitized --retries 0
+python run_experiment.py --setups A B C Ct --runs 3 --variant sanitized --retries 1
+python report.py --variant sanitized --model qwen25coder
 ```
 
 Results append to `results/raw_<variant>.jsonl`, one JSON line per sample, flushed as
@@ -80,18 +82,45 @@ resumes where it stopped. `--fresh` starts over (old file kept as `.bak`).
 | `sandbox.py` | pulls code out of the reply, runs it against MBPP's asserts |
 | `_harness.py` | the throwaway subprocess that actually executes it |
 | `backends.py` | transformers model wrapper, plus the mock backend |
-| `setups.py` | the three conditions and their prompts |
+| `setups.py` | the four architectures (A, B, C, Ct), their prompts, and the repair step |
 | `run_experiment.py` | the driver: setups x tasks x runs -> JSONL |
-| `report.py` | pass rate, variance, tokens, cost per solved task |
-| `colab_week1.ipynb` | the same thing on a free Colab T4 |
+| `run_all.sh` | the full sweep: 4 models x 4 setups x {one-shot, one repair} |
+| `report.py` | pass rate, variance, tokens, cost per solved task, for one model |
+| `analyze.py` | paired bootstrap and exact McNemar tests between setups, for one model |
+| `compare_models.py` | all models side by side; `results/cross_model.csv` and `.png` |
+| `make_figures.py` | the two figures in the report, computed from the raw results |
+| `name_check.py` | counts failures where the code defines the wrong function name (report Sec. 6.1) |
+| `colab_week1.ipynb` | the week-1 pilot on a free Colab T4 |
+| `slurm/` | batch job and setup notes for the Elwetritsch cluster |
+| `requirements.txt` | Python dependencies |
+
+## Results in this repository
+
+| file | what it is |
+|---|---|
+| `results/raw_sanitized_<model>.jsonl` | the final sweep: 480 samples per model, one JSON line each |
+| `results/cross_model.csv`, `cross_model.png` | the cross-model summary (`compare_models.py`) |
+| `results/cost_benefit_<model>.png` | per-model cost against pass rate (`analyze.py --plot`) |
+| `results/figures/` | the report's Figures 1 and 2 (`make_figures.py`) |
+| `results/pilot/` | early single-model pilot runs, not used in the report's main results |
+
+To reproduce every number and figure in the report from these files, no GPU needed:
+
+```bash
+pip install -r requirements.txt
+python compare_models.py                          # Table 2 and Figure 2 numbers; Table 4 is each -r1 row minus its base row
+for m in qwen25coder qwen3 gemma3 llama32; do python analyze.py --variant sanitized --model $m; done   # Table 3, p-values
+python make_figures.py                            # Figures 1 and 2
+python name_check.py --setups A C Ct              # Section 6.1
+```
 
 ## Full vs sanitized MBPP
 
 Two versions of the benchmark, switched with `--variant`:
 
 ```bash
-python run_experiment.py --setups A B C --runs 3                       # full (default)
-python run_experiment.py --setups A B C --runs 3 --variant sanitized
+python run_experiment.py --setups A B C Ct --runs 3                       # full (default)
+python run_experiment.py --setups A B C Ct --runs 3 --variant sanitized   # used for the report
 python report.py --variant sanitized
 ```
 
@@ -169,28 +198,23 @@ the honest way to state what the extra compute bought.
 
 ## Decisions baked in, and why
 
-- **Task set:** the first 20 tasks of MBPP's official test split (IDs 11–510),
-  frozen in `config.py`. Don't reshuffle mid-project.
-- **Model:** `Qwen2.5-Coder-1.5B-Instruct`. Small enough for a V100 or a free
-  Colab T4, and a code model. The same model runs in all three setups.
-- **Sampling, not greedy:** `temperature=0.6`. The 3 runs per task are
-  supposed to differ — that variance is one of the four metrics — so decoding
+- **Task set:** the first 20 tasks of the official test split of *sanitized*
+  MBPP, frozen in `config.py`. Don't reshuffle.
+- **Models:** Qwen2.5-Coder-1.5B-Instruct, Qwen3-0.6B, Gemma 3 1B-it and
+  Llama 3.2 1B-Instruct. Small enough for a V100, a free Colab T4 or a laptop.
+  Every model runs every condition.
+- **Sampling, not greedy:** `temperature=0.6`, top-p 0.95. The 3 runs per task
+  are supposed to differ (that variance is one of the metrics), so decoding
   has to be stochastic. Seeded per run (`SEED_BASE + run`) so it still
   reproduces.
 - **Tests shown in the prompt.** MBPP asserts call a specific function name.
   Without showing them, the model invents its own name and almost everything
   fails for the wrong reason. Standard MBPP practice.
-- **No retry loop anywhere.** One shot per setup, so A/B/C stay comparable.
+- **Setup C's coder sees only the plan.** Ct is the same pipeline with the task
+  shown too, so the C vs Ct gap measures what the handoff loses.
+- **Repair is its own condition.** One repair attempt (`--retries 1`) is
+  recorded as `<setup>-r1`, so one-shot results stay comparable.
 - **transformers, not vLLM.** Recent vLLM releases dropped V100 support.
-
-## Open questions for the Monday meeting
-
-1. Task set — first 20 of the test split, or sampled? (currently 11–30)
-2. Temperature — is the variance across the 3 runs meant to come from
-   sampling? (currently 0.6; greedy would make all 3 runs identical)
-3. Setup C — should the coder see the original task, or only the planner's
-   plan? (`config.CODER_SEES_TASK`, currently `True`)
-4. Any retry/repair loop, or strictly one shot per setup? (currently one shot)
 
 ## Elwetritsch
 
@@ -205,8 +229,6 @@ sbatch --partition=gpuidle slurm/run_experiment.sbatch # shortest queue
 
 The job is resumable and `--requeue` is set, so preemption on an `idle`
 partition costs you nothing -- resubmit and it continues.
-
-## Elwetritsch notes
 
 From the kickoff deck, worth getting right the first time:
 
